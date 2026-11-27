@@ -163,6 +163,7 @@ noinst_PROGRAMS = celt/tests/test_unit_cwrs32 \
                   celt/tests/test_unit_laplace \
                   celt/tests/test_unit_mathops \
                   celt/tests/test_unit_mdct \
+                  celt/tests/test_unit_quant_bands \
                   celt/tests/test_unit_rotation \
                   celt/tests/test_unit_types \
                   oac_compare \
@@ -187,6 +188,7 @@ TESTS = celt/tests/test_unit_cwrs32 \
         celt/tests/test_unit_laplace \
         celt/tests/test_unit_mathops \
         celt/tests/test_unit_mdct \
+        celt/tests/test_unit_quant_bands \
         celt/tests/test_unit_rotation \
         celt/tests/test_unit_types \
         silk/tests/test_unit_LPC_inv_pred_gain \
@@ -293,6 +295,12 @@ celt_tests_test_unit_mdct_SOURCES = celt/tests/test_unit_mdct.c
 celt_tests_test_unit_mdct_LDADD = $(CELT_OBJ) $(LPCNET_OBJ) $(LIBM)
 if OAC_ARM_EXTERNAL_ASM
 celt_tests_test_unit_mdct_LDADD += libarmasm.la
+endif
+
+celt_tests_test_unit_quant_bands_SOURCES = celt/tests/test_unit_quant_bands.c
+celt_tests_test_unit_quant_bands_LDADD = $(CELT_OBJ) $(LPCNET_OBJ) $(LIBM)
+if OAC_ARM_EXTERNAL_ASM
+celt_tests_test_unit_quant_bands_LDADD += libarmasm.la
 endif
 
 celt_tests_test_unit_rotation_SOURCES = celt/tests/test_unit_rotation.c

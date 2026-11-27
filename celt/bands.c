@@ -259,9 +259,9 @@ void oaci_denormalise_bands(const CELTMode *m, const celt_norm * OAC_RESTRICT X,
 #endif
         j = M*eBands[i];
         band_end = M*eBands[i + 1];
-        lg = ADD32(bandLogE[i], SHL32((oac_val32)oaci_eMeans[i], DB_SHIFT - 4));
+        lg = bandLogE[i] + ISHL32((celt_glog)oaci_eMeans[i], DB_SHIFT - 4);
 #ifndef FIXED_POINT
-        g = celt_exp2_db(MIN32(32.f, lg));
+        g = oaci_celt_exp2(FMIN(32.f, lg*(1.f/((oac_int32)1<<DB_SHIFT))));
 #else
         /* Handle the integer part of the log energy */
         shift = 17 - (lg>>DB_SHIFT);
@@ -328,7 +328,7 @@ void oaci_anti_collapse(const CELTMode *m, celt_norm *X_, unsigned char *collaps
             celt_norm *X;
             celt_glog prev1;
             celt_glog prev2;
-            oac_val32 Ediff;
+            celt_glog Ediff;
             celt_norm r;
             int renormalize = 0;
             prev1 = prev1logE[c*m->nbEBands + i];
@@ -338,7 +338,7 @@ void oaci_anti_collapse(const CELTMode *m, celt_norm *X_, unsigned char *collaps
                 prev2 = MAXG(prev2, prev2logE[m->nbEBands + i]);
             }
             Ediff = logE[c*m->nbEBands + i] - MING(prev1, prev2);
-            Ediff = MAX32(0, Ediff);
+            Ediff = MAXG(0, Ediff);
 
 #ifdef FIXED_POINT
             if (Ediff < GCONST(16.f)) {
@@ -354,7 +354,7 @@ void oaci_anti_collapse(const CELTMode *m, celt_norm *X_, unsigned char *collaps
 #else
             /* r needs to be multiplied by 2 or 2*sqrt(2) depending on LM because
                short blocks don't have the same energy as long */
-            r = 2.f*celt_exp2_db(-Ediff);
+            r = 2.f*oaci_celt_exp2(-Ediff*(1.f/((oac_int32)1<<DB_SHIFT)));
             if (LM == 3)
                 r *= 1.41421356f;
             r = MIN16(thresh, r);
