@@ -131,10 +131,9 @@ typedef struct {
 
 
 #define CELT_SET_PREDICTION_REQUEST    10002
-/** Controls the use of interframe prediction.
+/** Controls the use of inter-frame prediction (the pitch pre-filter).
     0=Independent frames
-    1=Short term interframe prediction allowed
-    2=Long term prediction allowed
+    1=Prediction allowed
  */
 #define CELT_SET_PREDICTION(x) CELT_SET_PREDICTION_REQUEST, oac_check_int(x)
 

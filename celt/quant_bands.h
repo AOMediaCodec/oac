@@ -77,14 +77,10 @@ extern const oac_val16 oaci_eMeans[25];
 void oaci_amp2Log2(const CELTMode *m, int effEnd, int end,
     celt_ener *bandE, celt_glog *bandLogE, int C);
 
-void log2Amp(const CELTMode *m, int start, int end,
-    celt_ener *eBands, const celt_glog *oldEBands, int C);
-
-void oaci_quant_coarse_energy(const CELTMode *m, int start, int end, int effEnd,
-    const celt_glog *eBands, celt_glog *oldEBands, oac_uint32 budget,
+void oaci_quant_coarse_energy(const CELTMode *m, int start, int end,
+    const celt_glog *eBands, celt_glog *oldEBands, oac_int32 budget,
     celt_glog *error, ec_enc *enc, int C, int LM,
-    int nbAvailableBytes, int force_intra, oac_val32 *delayedIntra,
-    int two_pass, int loss_rate, int lfe);
+    int nbAvailableBytes, int lfe);
 
 void oaci_quant_fine_energy(const CELTMode *m, int start, int end, celt_glog *oldEBands, celt_glog *error, int *fine_quant,
     int *extra_quant, ec_enc *enc, int C);
@@ -92,7 +88,7 @@ void oaci_quant_fine_energy(const CELTMode *m, int start, int end, celt_glog *ol
 void oaci_quant_energy_finalise(const CELTMode *m, int start, int end, celt_glog *oldEBands, celt_glog *error,
     int *fine_quant, int *fine_priority, int bits_left, ec_enc *enc, int C);
 
-void oaci_unquant_coarse_energy(const CELTMode *m, int start, int end, celt_glog *oldEBands, int intra, ec_dec *dec, int C,
+void oaci_unquant_coarse_energy(const CELTMode *m, int start, int end, celt_glog *oldEBands, ec_dec *dec, int C,
     int LM);
 
 void oaci_unquant_fine_energy(const CELTMode *m, int start, int end, celt_glog *oldEBands, int *fine_quant, int *extra_quant,
