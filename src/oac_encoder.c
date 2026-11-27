@@ -2111,7 +2111,7 @@ static oac_int32 oac_encode_frame_native(OacEncoder *st, const oac_res *pcm, int
 
         /* Surround masking for SILK */
         if (st->energy_masking && st->use_vbr && !st->lfe) {
-            oac_val32 mask_sum = 0;
+            oac_int64 mask_sum = 0;
             celt_glog masking_depth;
             oac_int32 rate_offset;
             int c;
@@ -2130,14 +2130,14 @@ static oac_int32 oac_encode_frame_native(OacEncoder *st, const oac_res *pcm, int
                     mask = MAXG(MING(st->energy_masking[21*c + i],
                         GCONST(.5f)), -GCONST(2.0f));
                     if (mask > 0)
-                        mask = HALF32(mask);
+                        mask >>= 1;
                     mask_sum += mask;
                 }
             }
             /* Conservative rate reduction, we cut the masking in half */
-            masking_depth = mask_sum/end*st->channels;
+            masking_depth = (celt_glog)(mask_sum/end*st->channels);
             masking_depth += GCONST(.2f);
-            rate_offset = (oac_int32)PSHR32(MULT16_16(srate, SHR32(masking_depth, DB_SHIFT - 10)), 10);
+            rate_offset = IPSHR32((oac_int32)srate*(masking_depth>>(DB_SHIFT - 10)), 10);
             rate_offset = MAX32(rate_offset, -2*st->silk_mode.bitRate/3);
             /* Split the rate change between the SILK and CELT part for hybrid. */
             if (st->bandwidth == OAC_BANDWIDTH_SUPERWIDEBAND || st->bandwidth == OAC_BANDWIDTH_FULLBAND)

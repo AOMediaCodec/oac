@@ -69,9 +69,9 @@
 #include "os_support.h"
 #include "arch.h"
 #include "mathops.h"
+#include "float_cast.h"
 #include "rate.h"
 
-#ifdef FIXED_POINT
 /* Mean energy in each band quantized in Q4 */
 const signed char oaci_eMeans[25] = {
     103, 100, 92, 85, 81,
@@ -80,22 +80,9 @@ const signed char oaci_eMeans[25] = {
     72, 70, 74, 76, 71,
     60, 60, 60, 60, 60
 };
-#else
-/* Mean energy in each band quantized in Q4 and converted back to float */
-const oac_val16 oaci_eMeans[25] = {
-    6.437500f, 6.250000f, 5.750000f, 5.312500f, 5.062500f,
-    4.812500f, 4.500000f, 4.375000f, 4.875000f, 4.687500f,
-    4.562500f, 4.437500f, 4.875000f, 4.625000f, 4.312500f,
-    4.500000f, 4.375000f, 4.625000f, 4.750000f, 4.437500f,
-    3.750000f, 3.750000f, 3.750000f, 3.750000f, 3.750000f
-};
-#endif
 
-#ifdef FIXED_POINT
-static const oac_val16 beta_intra = 4915;
-#else
-static const oac_val16 beta_intra = 4915/32768.;
-#endif
+#define BETA_INTRA 4915
+#define COARSE_PRED_STEP (((oac_int64)(32768 - BETA_INTRA))<<(DB_SHIFT - 15))
 
 /*Parameters of the Laplace-like probability models used for the coarse energy.
    There is one pair of parameters for each frame size and band number.
@@ -130,14 +117,35 @@ static const unsigned char e_prob_model[4][42] = {
 
 static const unsigned char small_energy_icdf[3] = {2, 1, 0};
 
+/* Bit-exact coarse energy reconstruction step shared by encoder and decoder. */
+static OAC_INLINE celt_glog oaci_coarse_energy_step(oac_int64 *prev, int qi) {
+    oac_int64 tmp;
+    tmp = *prev + (oac_int64)qi*((oac_int64)1<<DB_SHIFT);
+    *prev += (oac_int64)qi*COARSE_PRED_STEP;
+    if (tmp > GCONST(28.f))
+        tmp = GCONST(28.f);
+    else if (tmp < -GCONST(28.f))
+        tmp = -GCONST(28.f);
+    return (celt_glog)tmp;
+}
+
+static OAC_INLINE celt_glog oaci_fine_energy_offset(int q2, int extra, int prev) {
+    celt_glog offset;
+    offset = IVSHR32(2*q2 + 1, extra - DB_SHIFT + 1) - GCONST(.5f);
+    return offset>>prev;
+}
+
+static OAC_INLINE celt_glog oaci_finalise_energy_offset(int q2, int fine_bits) {
+    return (ISHL32(q2, DB_SHIFT) - GCONST(.5f))>>(fine_bits + 1);
+}
+
 void oaci_quant_coarse_energy(const CELTMode *m, int start, int end,
                          const celt_glog *eBands, celt_glog *oldEBands, oac_int32 budget,
                          celt_glog *error, ec_enc *enc, int C, int LM, int nbAvailableBytes,
                          int lfe) {
     const unsigned char *prob_model = e_prob_model[LM];
     int i, c;
-    oac_val32 prev[OAC_MAX_CHANNELS];
-    oac_val16 beta = beta_intra;
+    oac_int64 prev[OAC_MAX_CHANNELS];
     celt_glog max_decay;
     oac_int32 tell;
 
@@ -147,11 +155,7 @@ void oaci_quant_coarse_energy(const CELTMode *m, int start, int end,
 
     max_decay = GCONST(16.f);
     if (end - start > 10) {
-#ifdef FIXED_POINT
-        max_decay = SHL32(MIN32(SHR32(max_decay, DB_SHIFT - 3), EXTEND32(nbAvailableBytes)), DB_SHIFT - 3);
-#else
-        max_decay = MIN32(max_decay, .125f*nbAvailableBytes);
-#endif
+        max_decay = ISHL32(IMIN(max_decay>>(DB_SHIFT - 3), nbAvailableBytes), DB_SHIFT - 3);
     }
     if (lfe)
         max_decay = GCONST(3.f);
@@ -162,26 +166,20 @@ void oaci_quant_coarse_energy(const CELTMode *m, int start, int end,
         do {
             int bits_left;
             int qi;
-            oac_val32 q;
             celt_glog x;
-            oac_val32 f, tmp;
+            oac_int64 f;
+            oac_int64 err;
             celt_glog decay_bound;
+            celt_sig_assert(c < OAC_MAX_CHANNELS);
             x = eBands[i + c*m->nbEBands];
-#ifdef FIXED_POINT
-            f = x - prev[c];
+            f = (oac_int64)x - prev[c];
             /* Rounding to nearest integer here is really important! */
-            qi = (f + QCONST32(.5f, DB_SHIFT))>>DB_SHIFT;
-            decay_bound = MAXG(-GCONST(28.f), SUB32((oac_val32)oldEBands[i + c*m->nbEBands], max_decay));
-#else
-            f = x - prev[c];
-            /* Rounding to nearest integer here is really important! */
-            qi = (int)floor(.5f + f);
-            decay_bound = MAXG(-GCONST(28.f), oldEBands[i + c*m->nbEBands]) - max_decay;
-#endif
+            qi = (int)((f + GCONST(.5f))>>DB_SHIFT);
+            decay_bound = MAXG(-GCONST(28.f), oldEBands[i + c*m->nbEBands] - max_decay);
             /* Prevent the energy from going down too quickly (e.g. for bands
                that have just one bin) */
             if (qi < 0 && x < decay_bound) {
-                qi += (int)SHR32(SUB32(decay_bound, x), DB_SHIFT);
+                qi += (int)(((oac_int64)decay_bound - x)>>DB_SHIFT);
                 if (qi > 0)
                     qi = 0;
             }
@@ -210,15 +208,13 @@ void oaci_quant_coarse_energy(const CELTMode *m, int start, int end,
                 oaci_ec_enc_bit_logp(enc, -qi, 1);
             } else
                 qi = -1;
-            error[i + c*m->nbEBands] = f - SHL32(qi, DB_SHIFT);
-            q = (oac_val32)SHL32(EXTEND32(qi), DB_SHIFT);
-
-            tmp = prev[c] + q;
-#ifdef FIXED_POINT
-            tmp = MIN32(GCONST(28.f), MAX32(-GCONST(28.f), tmp));
-#endif
-            oldEBands[i + c*m->nbEBands] = tmp;
-            prev[c] = prev[c] + q - MULT16_32_Q15(beta, q);
+            err = f - (oac_int64)qi*((oac_int64)1<<DB_SHIFT);
+            if (err > GCONST(64.f))
+                err = GCONST(64.f);
+            else if (err < -GCONST(64.f))
+                err = -GCONST(64.f);
+            error[i + c*m->nbEBands] = (celt_glog)err;
+            oldEBands[i + c*m->nbEBands] = oaci_coarse_energy_step(&prev[c], qi);
         } while (++c < C);
     }
 }
@@ -229,36 +225,25 @@ void oaci_quant_fine_energy(const CELTMode *m, int start, int end, celt_glog *ol
     /* Encode finer resolution */
     for (i = start; i < end; i++) {
         oac_int16 extra, prev;
-        extra = 1<<extra_quant[i];
         if (extra_quant[i] <= 0)
             continue;
+        extra = 1<<extra_quant[i];
         if (oaci_ec_tell(enc) + C*extra_quant[i] > (oac_int32)enc->storage*8) continue;
         prev = (prev_quant != NULL) ? prev_quant[i] : 0;
         c = 0;
         do {
             int q2;
             celt_glog offset;
-#ifdef FIXED_POINT
             /* Has to be without rounding */
-            q2 = VSHR32(ADD32(error[i + c*m->nbEBands], SHR32(GCONST(.5f), prev)), DB_SHIFT - extra_quant[i] - prev);
-#else
-            q2 = (int)floor((error[i + c*m->nbEBands]*(1<<prev) + .5f)*extra);
-#endif
+            q2 = IVSHR32(error[i + c*m->nbEBands] + (GCONST(.5f)>>prev), DB_SHIFT - extra_quant[i] - prev);
             if (q2 > extra - 1)
                 q2 = extra - 1;
             if (q2 < 0)
                 q2 = 0;
             oaci_ec_enc_bits(enc, q2, extra_quant[i]);
-#ifdef FIXED_POINT
-            offset = SUB32(VSHR32(2*q2 + 1, extra_quant[i] - DB_SHIFT + 1), GCONST(.5f));
-            offset = SHR32(offset, prev);
-#else
-            offset = (q2 + .5f)*(1<<(14 - extra_quant[i]))*(1.f/16384) - .5f;
-            offset *= (1<<(14 - prev))*(1.f/16384);
-#endif
+            offset = oaci_fine_energy_offset(q2, extra_quant[i], prev);
             oldEBands[i + c*m->nbEBands] += offset;
             error[i + c*m->nbEBands] -= offset;
-            /*printf ("%f ", error[i] - offset);*/
         } while (++c < C);
     }
 }
@@ -278,11 +263,7 @@ void oaci_quant_energy_finalise(const CELTMode *m, int start, int end, celt_glog
                 celt_glog offset;
                 q2 = error[i + c*m->nbEBands] < 0 ? 0 : 1;
                 oaci_ec_enc_bits(enc, q2, 1);
-#ifdef FIXED_POINT
-                offset = SHR32(SHL32(q2, DB_SHIFT) - GCONST(.5f), fine_quant[i] + 1);
-#else
-                offset = (q2 - .5f)*(1<<(14 - fine_quant[i] - 1))*(1.f/16384);
-#endif
+                offset = oaci_finalise_energy_offset(q2, fine_quant[i]);
                 if (oldEBands != NULL) oldEBands[i + c*m->nbEBands] += offset;
                 error[i + c*m->nbEBands] -= offset;
                 bits_left--;
@@ -295,8 +276,7 @@ void oaci_unquant_coarse_energy(const CELTMode *m, int start, int end, celt_glog
                            int LM) {
     const unsigned char *prob_model = e_prob_model[LM];
     int i, c;
-    oac_val64 prev[OAC_MAX_CHANNELS];
-    oac_val16 beta = beta_intra;
+    oac_int64 prev[OAC_MAX_CHANNELS];
     oac_int32 budget;
     oac_int32 tell;
 
@@ -311,8 +291,6 @@ void oaci_unquant_coarse_energy(const CELTMode *m, int start, int end, celt_glog
         c = 0;
         do {
             int qi;
-            oac_val32 q;
-            oac_val32 tmp;
             /* Multi-channel ambisonics support: c can now be up to OAC_MAX_CHANNELS */
             celt_sig_assert(c < OAC_MAX_CHANNELS);
             tell = oaci_ec_tell(dec);
@@ -328,14 +306,7 @@ void oaci_unquant_coarse_energy(const CELTMode *m, int start, int end, celt_glog
                 qi = -oaci_ec_dec_bit_logp(dec, 1);
             } else
                 qi = -1;
-            q = (oac_val32)SHL32(EXTEND32(qi), DB_SHIFT);
-
-            tmp = prev[c] + q;
-#ifdef FIXED_POINT
-            tmp = MIN32(GCONST(28.f), MAX32(-GCONST(28.f), tmp));
-#endif
-            oldEBands[i + c*m->nbEBands] = tmp;
-            prev[c] = prev[c] + q - MULT16_32_Q15(beta, q);
+            oldEBands[i + c*m->nbEBands] = oaci_coarse_energy_step(&prev[c], qi);
         } while (++c < C);
     }
 }
@@ -356,13 +327,7 @@ void oaci_unquant_fine_energy(const CELTMode *m, int start, int end, celt_glog *
             int q2;
             celt_glog offset;
             q2 = oaci_ec_dec_bits(dec, extra);
-#ifdef FIXED_POINT
-            offset = SUB32(VSHR32(2*q2 + 1, extra - DB_SHIFT + 1), GCONST(.5f));
-            offset = SHR32(offset, prev);
-#else
-            offset = (q2 + .5f)*(1<<(14 - extra))*(1.f/16384) - .5f;
-            offset *= (1<<(14 - prev))*(1.f/16384);
-#endif
+            offset = oaci_fine_energy_offset(q2, extra, prev);
             oldEBands[i + c*m->nbEBands] += offset;
         } while (++c < C);
     }
@@ -382,11 +347,7 @@ void oaci_unquant_energy_finalise(const CELTMode *m, int start, int end, celt_gl
                 int q2;
                 celt_glog offset;
                 q2 = oaci_ec_dec_bits(dec, 1);
-#ifdef FIXED_POINT
-                offset = SHR32(SHL32(q2, DB_SHIFT) - GCONST(.5f), fine_quant[i] + 1);
-#else
-                offset = (q2 - .5f)*(1<<(14 - fine_quant[i] - 1))*(1.f/16384);
-#endif
+                offset = oaci_finalise_energy_offset(q2, fine_quant[i]);
                 if (oldEBands != NULL) oldEBands[i + c*m->nbEBands] += offset;
                 bits_left--;
             } while (++c < C);
@@ -400,12 +361,20 @@ void oaci_amp2Log2(const CELTMode *m, int effEnd, int end,
     c = 0;
     do {
         for (i = 0; i < effEnd; i++) {
+#ifdef FIXED_POINT
+            /* Compensate for bandE[] being Q12 but oaci_celt_log2_db() taking a Q14 input. */
             bandLogE[i + c*m->nbEBands] =
                 oaci_celt_log2_db(bandE[i + c*m->nbEBands])
-                - SHL32((celt_glog)oaci_eMeans[i], DB_SHIFT - 4);
-#ifdef FIXED_POINT
-            /* Compensate for bandE[] being Q12 but oaci_celt_log2() taking a Q14 input. */
-            bandLogE[i + c*m->nbEBands] += GCONST(2.f);
+                - ISHL32((celt_glog)oaci_eMeans[i], DB_SHIFT - 4) + GCONST(2.f);
+#else
+            float lg = oaci_celt_log2(bandE[i + c*m->nbEBands]);
+            if (!(lg > -32.f))
+                lg = -32.f;
+            else if (lg > 32.f)
+                lg = 32.f;
+            bandLogE[i + c*m->nbEBands] =
+                oaci_float2int(lg*(float)((oac_int32)1<<DB_SHIFT))
+                - ISHL32((celt_glog)oaci_eMeans[i], DB_SHIFT - 4);
 #endif
         }
         for (i = effEnd; i < end; i++)

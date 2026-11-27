@@ -5,6 +5,7 @@ tests = [
   'test_unit_laplace',
   'test_unit_dft',
   'test_unit_mdct',
+  'test_unit_quant_bands',
   'test_unit_rotation',
   'test_unit_cwrs32',
 ]

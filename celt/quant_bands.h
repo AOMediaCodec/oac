@@ -68,11 +68,7 @@
 #include "entdec.h"
 #include "mathops.h"
 
-#ifdef FIXED_POINT
 extern const signed char oaci_eMeans[25];
-#else
-extern const oac_val16 oaci_eMeans[25];
-#endif
 
 void oaci_amp2Log2(const CELTMode *m, int effEnd, int end,
     celt_ener *bandE, celt_glog *bandLogE, int C);
