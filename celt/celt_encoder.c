@@ -105,7 +105,6 @@ struct OacCustomEncoder {
     int stream_channels;
     int format;                   /**< OAC_FORMAT_STANDARD or OAC_FORMAT_AMBISONICS */
 
-    int force_intra;
     int clip;
     int disable_pf;
     int complexity;
@@ -130,7 +129,6 @@ struct OacCustomEncoder {
 
     oac_uint32 rng;
     int spread_decision;
-    oac_val32 delayedIntra;
     int tonal_average;
     int lastCodedBands;
     int hf_average;
@@ -248,7 +246,6 @@ static int oac_custom_encoder_init_arch(CELTEncoder *st, const CELTMode *mode,
 
     st->bitrate = OAC_BITRATE_MAX;
     st->vbr = 0;
-    st->force_intra  = 0;
     st->complexity = 5;
     st->lsb_depth = 24;
 
@@ -2207,10 +2204,9 @@ int oaci_celt_encode_with_ec(CELTEncoder * OAC_RESTRICT st, const oac_res * pcm,
             }
         }
     } while (++c < C);
-    oaci_quant_coarse_energy(mode, start, end, effEnd, bandLogE,
+    oaci_quant_coarse_energy(mode, start, end, bandLogE,
          oldBandE, total_bits, error, enc,
-         C, LM, nbAvailableBytes, st->force_intra,
-         &st->delayedIntra, st->complexity >= 4, st->loss_rate, st->lfe);
+         C, LM, nbAvailableBytes, st->lfe);
 
     oaci_tf_encode(start, end, isTransient, tf_res, LM, tf_select, enc);
 
@@ -2757,10 +2753,9 @@ int oac_custom_encoder_ctl(CELTEncoder * OAC_RESTRICT st, int request, ...) {
         case CELT_SET_PREDICTION_REQUEST:
         {
             int value = va_arg(ap, oac_int32);
-            if (value < 0 || value > 2)
+            if (value < 0 || value > 1)
                 goto bad_arg;
-            st->disable_pf = value <= 1;
-            st->force_intra = value == 0;
+            st->disable_pf = !value;
         }
         break;
         case OAC_SET_PACKET_LOSS_PERC_REQUEST:
@@ -2846,7 +2841,6 @@ int oac_custom_encoder_ctl(CELTEncoder * OAC_RESTRICT st, int request, ...) {
             for (i = 0; i < st->channels*st->mode->nbEBands; i++)
                 oldLogE[i] = oldLogE2[i] = -GCONST(28.f);
             st->vbr_offset = 0;
-            st->delayedIntra = 1;
             st->spread_decision = SPREAD_NORMAL;
             st->tonal_average = 256;
             st->hf_average = 0;

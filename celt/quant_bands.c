@@ -69,7 +69,6 @@
 #include "os_support.h"
 #include "arch.h"
 #include "mathops.h"
-#include "stack_alloc.h"
 #include "rate.h"
 
 #ifdef FIXED_POINT
@@ -91,143 +90,90 @@ const oac_val16 oaci_eMeans[25] = {
     3.750000f, 3.750000f, 3.750000f, 3.750000f, 3.750000f
 };
 #endif
-/* prediction coefficients: 0.9, 0.8, 0.65, 0.5 */
+
 #ifdef FIXED_POINT
-static const oac_val16 pred_coef[4] = {29440, 26112, 21248, 16384};
-static const oac_val16 beta_coef[4] = {30147, 22282, 12124, 6554};
 static const oac_val16 beta_intra = 4915;
 #else
-static const oac_val16 pred_coef[4] = {29440/32768., 26112/32768., 21248/32768., 16384/32768.};
-static const oac_val16 beta_coef[4] = {30147/32768., 22282/32768., 12124/32768., 6554/32768.};
 static const oac_val16 beta_intra = 4915/32768.;
 #endif
 
 /*Parameters of the Laplace-like probability models used for the coarse energy.
-   There is one pair of parameters for each frame size, prediction type
-   (inter/intra), and band number.
+   There is one pair of parameters for each frame size and band number.
    The first number of each pair is the probability of 0, and the second is the
    decay rate, both in Q8 precision.*/
-static const unsigned char e_prob_model[4][2][42] = {
+static const unsigned char e_prob_model[4][42] = {
     /*120 sample frames.*/
     {
-        /*Inter*/
-        {
-            72, 127,  65, 129,  66, 128,  65, 128,  64, 128,  62, 128,  64, 128,
-            64, 128,  92,  78,  92,  79,  92,  78,  90,  79, 116,  41, 115,  40,
-            114,  40, 132,  26, 132,  26, 145,  17, 161,  12, 176,  10, 177,  11
-        },
-        /*Intra*/
-        {
-            24, 179,  48, 138,  54, 135,  54, 132,  53, 134,  56, 133,  55, 132,
-            55, 132,  61, 114,  70,  96,  74,  88,  75,  88,  87,  74,  89,  66,
-            91,  67, 100,  59, 108,  50, 120,  40, 122,  37,  97,  43,  78,  50
-        }
+        24, 179,  48, 138,  54, 135,  54, 132,  53, 134,  56, 133,  55, 132,
+        55, 132,  61, 114,  70,  96,  74,  88,  75,  88,  87,  74,  89,  66,
+        91,  67, 100,  59, 108,  50, 120,  40, 122,  37,  97,  43,  78,  50
     },
     /*240 sample frames.*/
     {
-        /*Inter*/
-        {
-            83,  78,  84,  81,  88,  75,  86,  74,  87,  71,  90,  73,  93,  74,
-            93,  74, 109,  40, 114,  36, 117,  34, 117,  34, 143,  17, 145,  18,
-            146,  19, 162,  12, 165,  10, 178,   7, 189,   6, 190,   8, 177,   9
-        },
-        /*Intra*/
-        {
-            23, 178,  54, 115,  63, 102,  66,  98,  69,  99,  74,  89,  71,  91,
-            73,  91,  78,  89,  86,  80,  92,  66,  93,  64, 102,  59, 103,  60,
-            104,  60, 117,  52, 123,  44, 138,  35, 133,  31,  97,  38,  77,  45
-        }
+        23, 178,  54, 115,  63, 102,  66,  98,  69,  99,  74,  89,  71,  91,
+        73,  91,  78,  89,  86,  80,  92,  66,  93,  64, 102,  59, 103,  60,
+        104,  60, 117,  52, 123,  44, 138,  35, 133,  31,  97,  38,  77,  45
     },
     /*480 sample frames.*/
     {
-        /*Inter*/
-        {
-            61,  90,  93,  60, 105,  42, 107,  41, 110,  45, 116,  38, 113,  38,
-            112,  38, 124,  26, 132,  27, 136,  19, 140,  20, 155,  14, 159,  16,
-            158,  18, 170,  13, 177,  10, 187,   8, 192,   6, 175,   9, 159,  10
-        },
-        /*Intra*/
-        {
-            21, 178,  59, 110,  71,  86,  75,  85,  84,  83,  91,  66,  88,  73,
-            87,  72,  92,  75,  98,  72, 105,  58, 107,  54, 115,  52, 114,  55,
-            112,  56, 129,  51, 132,  40, 150,  33, 140,  29,  98,  35,  77,  42
-        }
+        21, 178,  59, 110,  71,  86,  75,  85,  84,  83,  91,  66,  88,  73,
+        87,  72,  92,  75,  98,  72, 105,  58, 107,  54, 115,  52, 114,  55,
+        112,  56, 129,  51, 132,  40, 150,  33, 140,  29,  98,  35,  77,  42
     },
     /*960 sample frames.*/
     {
-        /*Inter*/
-        {
-            42, 121,  96,  66, 108,  43, 111,  40, 117,  44, 123,  32, 120,  36,
-            119,  33, 127,  33, 134,  34, 139,  21, 147,  23, 152,  20, 158,  25,
-            154,  26, 166,  21, 173,  16, 184,  13, 184,  10, 150,  13, 139,  15
-        },
-        /*Intra*/
-        {
-            22, 178,  63, 114,  74,  82,  84,  83,  92,  82, 103,  62,  96,  72,
-            96,  67, 101,  73, 107,  72, 113,  55, 118,  52, 125,  52, 118,  52,
-            117,  55, 135,  49, 137,  39, 157,  32, 145,  29,  97,  33,  77,  40
-        }
+        22, 178,  63, 114,  74,  82,  84,  83,  92,  82, 103,  62,  96,  72,
+        96,  67, 101,  73, 107,  72, 113,  55, 118,  52, 125,  52, 118,  52,
+        117,  55, 135,  49, 137,  39, 157,  32, 145,  29,  97,  33,  77,  40
     }
 };
 
 static const unsigned char small_energy_icdf[3] = {2, 1, 0};
 
-static oac_val32 oaci_loss_distortion(const celt_glog *eBands, celt_glog *oldEBands, int start, int end, int len, int C) {
-    int c, i;
-    oac_val32 dist = 0;
-    c = 0; do {
-        for (i = start; i < end; i++) {
-            celt_glog d = PSHR32(SUB32(eBands[i + c*len], oldEBands[i + c*len]), DB_SHIFT - 7);
-            dist = MAC16_16(dist, d, d);
-        }
-    } while (++c < C);
-    return MIN32(200, SHR32(dist, 14));
-}
-
-static int oaci_quant_coarse_energy_impl(const CELTMode *m, int start, int end,
-                                    const celt_glog *eBands, celt_glog *oldEBands,
-                                    oac_int32 budget, oac_int32 tell,
-                                    const unsigned char *prob_model, celt_glog *error, ec_enc *enc,
-                                    int C, int LM, int intra, celt_glog max_decay, int lfe) {
+void oaci_quant_coarse_energy(const CELTMode *m, int start, int end,
+                         const celt_glog *eBands, celt_glog *oldEBands, oac_int32 budget,
+                         celt_glog *error, ec_enc *enc, int C, int LM, int nbAvailableBytes,
+                         int lfe) {
+    const unsigned char *prob_model = e_prob_model[LM];
     int i, c;
-    int badness = 0;
     oac_val32 prev[OAC_MAX_CHANNELS];
-    oac_val16 coef;
-    oac_val16 beta;
+    oac_val16 beta = beta_intra;
+    celt_glog max_decay;
+    oac_int32 tell;
 
     /* Initialize prev array for all channels */
     for (c = 0; c < C; c++)
         prev[c] = 0;
-    if (tell + 3 <= budget)
-        oaci_ec_enc_bit_logp(enc, intra, 3);
-    if (intra) {
-        coef = 0;
-        beta = beta_intra;
-    } else {
-        beta = beta_coef[LM];
-        coef = pred_coef[LM];
+
+    max_decay = GCONST(16.f);
+    if (end - start > 10) {
+#ifdef FIXED_POINT
+        max_decay = SHL32(MIN32(SHR32(max_decay, DB_SHIFT - 3), EXTEND32(nbAvailableBytes)), DB_SHIFT - 3);
+#else
+        max_decay = MIN32(max_decay, .125f*nbAvailableBytes);
+#endif
     }
+    if (lfe)
+        max_decay = GCONST(3.f);
 
     /* Encode at a fixed coarse resolution */
     for (i = start; i < end; i++) {
         c = 0;
         do {
             int bits_left;
-            int qi, qi0;
+            int qi;
             oac_val32 q;
             celt_glog x;
             oac_val32 f, tmp;
-            celt_glog oldE;
             celt_glog decay_bound;
             x = eBands[i + c*m->nbEBands];
-            oldE = MAXG(-GCONST(9.f), oldEBands[i + c*m->nbEBands]);
 #ifdef FIXED_POINT
-            f = x - MULT16_32_Q15(coef, oldE) - prev[c];
+            f = x - prev[c];
             /* Rounding to nearest integer here is really important! */
             qi = (f + QCONST32(.5f, DB_SHIFT))>>DB_SHIFT;
             decay_bound = MAXG(-GCONST(28.f), SUB32((oac_val32)oldEBands[i + c*m->nbEBands], max_decay));
 #else
-            f = x - coef*oldE - prev[c];
+            f = x - prev[c];
             /* Rounding to nearest integer here is really important! */
             qi = (int)floor(.5f + f);
             decay_bound = MAXG(-GCONST(28.f), oldEBands[i + c*m->nbEBands]) - max_decay;
@@ -239,7 +185,6 @@ static int oaci_quant_coarse_energy_impl(const CELTMode *m, int start, int end,
                 if (qi > 0)
                     qi = 0;
             }
-            qi0 = qi;
             /* If we don't have enough bits to encode all the energy, just assume
                 something safe. */
             tell = oaci_ec_tell(enc);
@@ -266,115 +211,16 @@ static int oaci_quant_coarse_energy_impl(const CELTMode *m, int start, int end,
             } else
                 qi = -1;
             error[i + c*m->nbEBands] = f - SHL32(qi, DB_SHIFT);
-            badness += abs(qi0 - qi);
             q = (oac_val32)SHL32(EXTEND32(qi), DB_SHIFT);
 
-            tmp = MULT16_32_Q15(coef, oldE) + prev[c] + q;
+            tmp = prev[c] + q;
 #ifdef FIXED_POINT
-            tmp = MAX32(-GCONST(28.f), tmp);
+            tmp = MIN32(GCONST(28.f), MAX32(-GCONST(28.f), tmp));
 #endif
             oldEBands[i + c*m->nbEBands] = tmp;
             prev[c] = prev[c] + q - MULT16_32_Q15(beta, q);
         } while (++c < C);
     }
-    return lfe ? 0 : badness;
-}
-
-void oaci_quant_coarse_energy(const CELTMode *m, int start, int end, int effEnd,
-                         const celt_glog *eBands, celt_glog *oldEBands, oac_uint32 budget,
-                         celt_glog *error, ec_enc *enc, int C, int LM, int nbAvailableBytes,
-                         int force_intra, oac_val32 *delayedIntra, int two_pass, int loss_rate, int lfe) {
-    int intra;
-    celt_glog max_decay;
-    VARDECL(celt_glog, oldEBands_intra);
-    VARDECL(celt_glog, error_intra);
-    ec_enc enc_start_state;
-    oac_uint32 tell;
-    int badness1 = 0;
-    oac_int32 intra_bias;
-    oac_val32 new_distortion;
-    SAVE_STACK;
-
-    intra = force_intra || (!two_pass && *delayedIntra > 2*C*(end - start) && nbAvailableBytes > (end - start)*C);
-    intra_bias = (oac_int32)((budget**delayedIntra*loss_rate)/(C*512));
-    new_distortion = oaci_loss_distortion(eBands, oldEBands, start, effEnd, m->nbEBands, C);
-
-    tell = oaci_ec_tell(enc);
-    if (tell + 3 > budget)
-        two_pass = intra = 0;
-
-    max_decay = GCONST(16.f);
-    if (end - start > 10) {
-#ifdef FIXED_POINT
-        max_decay = SHL32(MIN32(SHR32(max_decay, DB_SHIFT - 3), EXTEND32(nbAvailableBytes)), DB_SHIFT - 3);
-#else
-        max_decay = MIN32(max_decay, .125f*nbAvailableBytes);
-#endif
-    }
-    if (lfe)
-        max_decay = GCONST(3.f);
-    enc_start_state = *enc;
-
-    ALLOC(oldEBands_intra, C*m->nbEBands, celt_glog);
-    ALLOC(error_intra, C*m->nbEBands, celt_glog);
-    OAC_COPY(oldEBands_intra, oldEBands, C*m->nbEBands);
-
-    if (two_pass || intra) {
-        badness1 = oaci_quant_coarse_energy_impl(m, start, end, eBands, oldEBands_intra, budget,
-            tell, e_prob_model[LM][1], error_intra, enc, C, LM, 1, max_decay, lfe);
-    }
-
-    if (!intra) {
-        unsigned char *intra_buf;
-        ec_enc enc_intra_state;
-        oac_int32 tell_intra;
-        oac_uint32 nstart_bytes;
-        oac_uint32 nintra_bytes;
-        oac_uint32 save_bytes;
-        int badness2;
-        VARDECL(unsigned char, intra_bits);
-
-        tell_intra = oaci_ec_tell_frac(enc);
-
-        enc_intra_state = *enc;
-
-        nstart_bytes = oaci_ec_range_bytes(&enc_start_state);
-        nintra_bytes = oaci_ec_range_bytes(&enc_intra_state);
-        intra_buf = oaci_ec_get_buffer(&enc_intra_state) + nstart_bytes;
-        save_bytes = nintra_bytes - nstart_bytes;
-        if (save_bytes == 0)
-            save_bytes = ALLOC_NONE;
-        ALLOC(intra_bits, save_bytes, unsigned char);
-        /* Copy bits from intra bit-stream */
-        OAC_COPY(intra_bits, intra_buf, nintra_bytes - nstart_bytes);
-
-        *enc = enc_start_state;
-
-        badness2 = oaci_quant_coarse_energy_impl(m, start, end, eBands, oldEBands, budget,
-            tell, e_prob_model[LM][intra], error, enc, C, LM, 0, max_decay, lfe);
-
-        if (two_pass
-            && (badness1 < badness2
-                || (badness1 == badness2 && ((oac_int32)oaci_ec_tell_frac(enc)) + intra_bias > tell_intra))) {
-            *enc = enc_intra_state;
-            /* Copy intra bits to bit-stream */
-            OAC_COPY(intra_buf, intra_bits, nintra_bytes - nstart_bytes);
-            OAC_COPY(oldEBands, oldEBands_intra, C*m->nbEBands);
-            OAC_COPY(error, error_intra, C*m->nbEBands);
-            intra = 1;
-        }
-    } else {
-        OAC_COPY(oldEBands, oldEBands_intra, C*m->nbEBands);
-        OAC_COPY(error, error_intra, C*m->nbEBands);
-    }
-
-    if (intra)
-        *delayedIntra = new_distortion;
-    else
-        *delayedIntra = ADD32(MULT16_32_Q15(MULT16_16_Q15(pred_coef[LM], pred_coef[LM]), *delayedIntra),
-            new_distortion);
-
-    RESTORE_STACK;
 }
 
 void oaci_quant_fine_energy(const CELTMode *m, int start, int end, celt_glog *oldEBands, celt_glog *error, int *prev_quant,
@@ -445,26 +291,18 @@ void oaci_quant_energy_finalise(const CELTMode *m, int start, int end, celt_glog
     }
 }
 
-void oaci_unquant_coarse_energy(const CELTMode *m, int start, int end, celt_glog *oldEBands, int intra, ec_dec *dec, int C,
+void oaci_unquant_coarse_energy(const CELTMode *m, int start, int end, celt_glog *oldEBands, ec_dec *dec, int C,
                            int LM) {
-    const unsigned char *prob_model = e_prob_model[LM][intra];
+    const unsigned char *prob_model = e_prob_model[LM];
     int i, c;
     oac_val64 prev[OAC_MAX_CHANNELS];
-    oac_val16 coef;
-    oac_val16 beta;
+    oac_val16 beta = beta_intra;
     oac_int32 budget;
     oac_int32 tell;
 
     /* Initialize prev array for all channels */
     for (c = 0; c < C; c++)
         prev[c] = 0;
-    if (intra) {
-        coef = 0;
-        beta = beta_intra;
-    } else {
-        beta = beta_coef[LM];
-        coef = pred_coef[LM];
-    }
 
     budget = dec->storage*8;
 
@@ -492,8 +330,7 @@ void oaci_unquant_coarse_energy(const CELTMode *m, int start, int end, celt_glog
                 qi = -1;
             q = (oac_val32)SHL32(EXTEND32(qi), DB_SHIFT);
 
-            oldEBands[i + c*m->nbEBands] = MAXG(-GCONST(9.f), oldEBands[i + c*m->nbEBands]);
-            tmp = MULT16_32_Q15(coef, oldEBands[i + c*m->nbEBands]) + prev[c] + q;
+            tmp = prev[c] + q;
 #ifdef FIXED_POINT
             tmp = MIN32(GCONST(28.f), MAX32(-GCONST(28.f), tmp));
 #endif

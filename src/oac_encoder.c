@@ -2316,7 +2316,7 @@ static oac_int32 oac_encode_frame_native(OacEncoder *st, const oac_res *pcm, int
         celt_encoder_ctl(celt_enc, OAC_SET_BITRATE(OAC_BITRATE_MAX));
     }
     if (st->mode != MODE_SILK_ONLY) {
-        oac_val32 celt_pred = 2;
+        oac_val32 celt_pred = 1;
         /* We may still decide to disable prediction later */
         if (st->silk_mode.reducedDependency)
             celt_pred = 0;
