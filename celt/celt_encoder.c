@@ -902,7 +902,7 @@ static int oaci_alloc_trim_analysis(const CELTMode *m, const celt_norm *X,
     /*printf("%f\n", diff);*/
     trim -= MAX32(-QCONST16(2.f, 8),
     MIN32(QCONST16(2.f, 8), SHR32(diff + QCONST32(1.f, DB_SHIFT - 5), DB_SHIFT - 13)/6 ));
-    trim -= SHR16(surround_trim, DB_SHIFT - 8);
+    trim -= SHR32(surround_trim, DB_SHIFT - 8);
     trim -= 2*SHR16(tf_estimate, 14 - 8);
 #ifndef DISABLE_FLOAT_API
     if (analysis->valid) {
