@@ -206,7 +206,7 @@ void oaci_quant_coarse_energy(const CELTMode *m, int start, int end,
                 qi = IMAX(-1, IMIN(qi, 1));
                 oaci_ec_enc_icdf(enc, 2*qi^-(qi < 0), small_energy_icdf, 2);
             } else if (budget - tell >= 1) {
-                qi = IMIN(0, qi);
+                qi = IMAX(-1, IMIN(0, qi));
                 oaci_ec_enc_bit_logp(enc, -qi, 1);
             } else
                 qi = -1;
