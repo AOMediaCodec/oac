@@ -210,7 +210,7 @@ static void oaci_channel_pos(int channels, int pos[8]) {
 
 #if 1
 /* Computes a rough approximation of log2(2^a + 2^b) */
-static oac_val16 oaci_logSum(celt_glog a, celt_glog b) {
+static celt_glog oaci_logSum(celt_glog a, celt_glog b) {
     celt_glog max;
     celt_glog diff;
     celt_glog frac;
@@ -255,7 +255,7 @@ void oaci_surround_analysis(const CELTMode *celt_mode, const void *pcm, celt_glo
     int upsample;
     int frame_size;
     int freq_size;
-    oac_val16 channel_offset;
+    celt_glog channel_offset;
     oac_val32 bandE[21];
     celt_glog maskLogE[3][21];
     VARDECL(oac_val32, in);
@@ -350,7 +350,7 @@ void oaci_surround_analysis(const CELTMode *celt_mode, const void *pcm, celt_glo
     }
     for (i = 0; i < 21; i++)
         maskLogE[1][i] = MIN32(maskLogE[0][i], maskLogE[2][i]);
-    channel_offset = HALF16(oaci_celt_log2(QCONST32(2.f, 14)/(channels - 1)));
+    channel_offset = HALF32(oaci_celt_log2_db(QCONST32(2.f, 14)/(channels - 1)));
     for (c = 0; c < 3; c++)
         for (i = 0; i < 21; i++)
             maskLogE[c][i] += channel_offset;
