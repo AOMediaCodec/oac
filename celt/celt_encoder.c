@@ -841,7 +841,7 @@ static int oaci_alloc_trim_analysis(const CELTMode *m, const celt_norm *X,
                                AnalysisInfo *analysis, oac_val16 *stereo_saving, oac_val16 tf_estimate,
                                int intensity, celt_glog surround_trim, oac_int32 equiv_rate, int arch) {
     int i;
-    oac_val32 diff = 0;
+    oac_val64 diff = 0;
     int c;
     int trim_index;
     oac_val16 trim = QCONST16(5.f, 8);
@@ -901,7 +901,7 @@ static int oaci_alloc_trim_analysis(const CELTMode *m, const celt_norm *X,
     diff /= C*(end - 1);
     /*printf("%f\n", diff);*/
     trim -= MAX32(-QCONST16(2.f, 8),
-    MIN32(QCONST16(2.f, 8), SHR32(diff + QCONST32(1.f, DB_SHIFT - 5), DB_SHIFT - 13)/6 ));
+    MIN32(QCONST16(2.f, 8), SHR32((oac_val32)diff + QCONST32(1.f, DB_SHIFT - 5), DB_SHIFT - 13)/6 ));
     trim -= SHR32(surround_trim, DB_SHIFT - 8);
     trim -= 2*SHR16(tf_estimate, 14 - 8);
 #ifndef DISABLE_FLOAT_API
@@ -1659,7 +1659,11 @@ static int oaci_compute_vbr(const CELTMode *mode, AnalysisInfo *analysis, oac_in
         int bins;
         bins = eBands[nbEBands - 2]<<LM;
         /*floor_depth = SHR32(MULT16_16((C*bins<<BITRES),oaci_celt_log2(SHL32(MAX16(1,sample_max),13))), DB_SHIFT);*/
+#ifdef FIXED_POINT
+        floor_depth = (oac_int32)(((oac_int64)(C*bins<<BITRES)*maxDepth)>>DB_SHIFT);
+#else
         floor_depth = (oac_int32)SHR32(MULT16_32_Q15((C*bins<<BITRES), maxDepth), DB_SHIFT - 15);
+#endif
         floor_depth = IMAX(floor_depth, target>>2);
         target = IMIN(target, floor_depth);
         /*printf("%f %d\n", maxDepth, floor_depth);*/
