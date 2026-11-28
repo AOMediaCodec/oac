@@ -490,7 +490,7 @@ static int oaci_transient_analysis(const oac_val32 * OAC_RESTRICT in, int len, i
 static int oaci_patch_transient_decision(celt_glog *newE, celt_glog *oldE, int nbEBands,
                                     int start, int end, int C) {
     int i, c;
-    oac_val32 mean_diff = 0;
+    oac_val64 mean_diff = 0;
     celt_glog spread_old[26];
     /* Apply an aggressive (-6 dB/Bark) spreading function to the old frame to
        avoid false detection caused by irrelevant bands */
@@ -511,13 +511,13 @@ static int oaci_patch_transient_decision(celt_glog *newE, celt_glog *oldE, int n
     /* Compute mean increase */
     c = 0; do {
         for (i = IMAX(2, start); i < end - 1; i++) {
-            oac_val16 x1, x2;
+            celt_glog x1, x2;
             x1 = MAXG(0, newE[i + c*nbEBands]);
             x2 = MAXG(0, spread_old[i]);
-            mean_diff = ADD32(mean_diff, MAXG(0, SUB32(x1, x2)));
+            mean_diff += MAXG(0, SUB32(x1, x2));
         }
     } while (++c < C);
-    mean_diff = DIV32(mean_diff, C*(end - 1 - IMAX(2, start)));
+    mean_diff /= C*(end - 1 - IMAX(2, start));
     /*printf("%f %f %d\n", mean_diff, max_diff, count);*/
     return mean_diff > GCONST(1.f);
 }
