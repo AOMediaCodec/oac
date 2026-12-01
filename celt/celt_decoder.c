@@ -1077,7 +1077,6 @@ int oaci_celt_decode_with_ec_dred(CELTDecoder * OAC_RESTRICT st, const unsigned 
 
     int shortBlocks;
     int isTransient;
-    int intra_ener;
     const int CC = st->channels;
     int LM, M;
     int start;
@@ -1233,11 +1232,6 @@ int oaci_celt_decode_with_ec_dred(CELTDecoder * OAC_RESTRICT st, const unsigned 
         dec = &_dec;
     }
 
-    if (C == 1) {
-        for (i = 0; i < nbEBands; i++)
-            oldBandE[i] = MAXG(oldBandE[i], oldBandE[nbEBands + i]);
-    }
-
     total_bits = len*8;
     tell = oaci_ec_tell(dec);
 
@@ -1271,7 +1265,6 @@ int oaci_celt_decode_with_ec_dred(CELTDecoder * OAC_RESTRICT st, const unsigned 
 
     if (LM > 0 && tell + 3 <= total_bits) {
         isTransient = oaci_ec_dec_bit_logp(dec, 3);
-        tell = oaci_ec_tell(dec);
     } else
         isTransient = 0;
 
@@ -1280,41 +1273,9 @@ int oaci_celt_decode_with_ec_dred(CELTDecoder * OAC_RESTRICT st, const unsigned 
     else
         shortBlocks = 0;
 
-    /* Decode the global flags (first symbols in the stream) */
-    intra_ener = tell + 3 <= total_bits ? oaci_ec_dec_bit_logp(dec, 3) : 0;
-    /* If recovering from packet loss, make sure we make the energy prediction safe to reduce the
-       risk of getting loud artifacts. */
-    if (!intra_ener && st->loss_duration != 0) {
-        c = 0; do {
-            celt_glog safety = 0;
-            int missing = IMIN(10, st->loss_duration>>LM);
-            if (LM == 0) safety = GCONST(1.5f);
-            else if (LM == 1) safety = GCONST(.5f);
-            for (i = start; i < end; i++) {
-                if (oldBandE[c*nbEBands + i] < MAXG(oldLogE[c*nbEBands + i], oldLogE2[c*nbEBands + i])) {
-                    /* If energy is going down already, continue the trend. */
-                    oac_val32 slope;
-                    oac_val32 E0, E1, E2;
-                    E0 = oldBandE[c*nbEBands + i];
-                    E1 = oldLogE[c*nbEBands + i];
-                    E2 = oldLogE2[c*nbEBands + i];
-                    slope = MAX32(E1 - E0, HALF32(E2 - E0));
-                    slope = MING(slope, GCONST(2.f));
-                    E0 -= MAX32(0, (1 + missing)*slope);
-                    oldBandE[c*nbEBands + i] = MAX32(-GCONST(20.f), E0);
-                } else {
-                    /* Otherwise take the min of the last frames. */
-                    oldBandE[c*nbEBands + i] = MING(MING(oldBandE[c*nbEBands + i], oldLogE[c*nbEBands + i]),
-                    oldLogE2[c*nbEBands + i]);
-                }
-                /* Shorter frames have more natural fluctuations -- play it safe. */
-                oldBandE[c*nbEBands + i] -= safety;
-            }
-        } while (++c < max_channels);
-    }
     /* Get band energies */
     oaci_unquant_coarse_energy(mode, start, end, oldBandE,
-         intra_ener, dec, C, LM);
+         dec, C, LM);
 
     ALLOC(tf_res, nbEBands, int);
     oaci_tf_decode(start, end, isTransient, tf_res, LM, dec);

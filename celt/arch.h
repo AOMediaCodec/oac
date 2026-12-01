@@ -142,6 +142,24 @@ void oaci_celt_fatal(const char *str, const char *file, int line) {
 #define MAXG(a, b) MAX32(a, b)
 #define MING(a, b) MIN32(a, b)
 
+typedef oac_int32 celt_glog;
+#define DB_SHIFT 24
+#define GCONST2(x, bits) ((celt_glog)(.5 + (x)*(((oac_int64)1)<<(bits))))
+#define GCONST(x) GCONST2((x), DB_SHIFT)
+
+static OAC_INLINE oac_int32 ISHL32(oac_int32 a, int shift) {
+    return (oac_int32)((oac_uint32)a<<shift);
+}
+static OAC_INLINE oac_int32 IPSHR32(oac_int32 a, int shift) {
+    return (a + (oac_int32)((((oac_uint32)1)<<shift)>>1))>>shift;
+}
+static OAC_INLINE oac_int32 IVSHR32(oac_int32 a, int shift) {
+    return shift > 0 ? (a>>shift) : ISHL32(a, -shift);
+}
+static OAC_INLINE oac_int32 IABS32(oac_int32 x) {
+    return x < 0 ? -x : x;
+}
+
 /* Throughout the code, we use the following scaling for signals:
    FLOAT: used for float API, normalized to +/-1.
    INT16: used for 16-bit API, normalized to +/- 32768
@@ -176,7 +194,6 @@ typedef oac_int64 oac_val64;
 typedef oac_val32 celt_sig;
 typedef oac_val32 celt_norm;
 typedef oac_val32 celt_ener;
-typedef oac_val32 celt_glog;
 
 typedef oac_val32 oac_res;
 # define RES_SHIFT 8
@@ -222,8 +239,6 @@ typedef oac_val32 celt_coef;
 
 # define NORM_SCALING (1<<NORM_SHIFT)
 
-# define DB_SHIFT 24
-
 # define EPSILON 1
 # define VERY_SMALL 0
 # define VERY_LARGE16 ((oac_val16)32767)
@@ -268,7 +283,6 @@ typedef float oac_val64;
 typedef float celt_sig;
 typedef float celt_norm;
 typedef float celt_ener;
-typedef float celt_glog;
 
 typedef float oac_res;
 typedef float celt_coef;
@@ -307,7 +321,6 @@ static OAC_INLINE int oaci_celt_isnan(float x) {
 
 # define QCONST16(x, bits) (x)
 # define QCONST32(x, bits) (x)
-# define GCONST(x) (x)
 
 # define NEG16(x) (-(x))
 # define NEG32(x) (-(x))

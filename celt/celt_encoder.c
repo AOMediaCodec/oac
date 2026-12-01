@@ -105,7 +105,6 @@ struct OacCustomEncoder {
     int stream_channels;
     int format;                   /**< OAC_FORMAT_STANDARD or OAC_FORMAT_AMBISONICS */
 
-    int force_intra;
     int clip;
     int disable_pf;
     int complexity;
@@ -130,7 +129,6 @@ struct OacCustomEncoder {
 
     oac_uint32 rng;
     int spread_decision;
-    oac_val32 delayedIntra;
     int tonal_average;
     int lastCodedBands;
     int hf_average;
@@ -248,7 +246,6 @@ static int oac_custom_encoder_init_arch(CELTEncoder *st, const CELTMode *mode,
 
     st->bitrate = OAC_BITRATE_MAX;
     st->vbr = 0;
-    st->force_intra  = 0;
     st->complexity = 5;
     st->lsb_depth = 24;
 
@@ -493,7 +490,7 @@ static int oaci_transient_analysis(const oac_val32 * OAC_RESTRICT in, int len, i
 static int oaci_patch_transient_decision(celt_glog *newE, celt_glog *oldE, int nbEBands,
                                     int start, int end, int C) {
     int i, c;
-    oac_val32 mean_diff = 0;
+    oac_int64 mean_diff = 0;
     celt_glog spread_old[26];
     /* Apply an aggressive (-6 dB/Bark) spreading function to the old frame to
        avoid false detection caused by irrelevant bands */
@@ -514,13 +511,13 @@ static int oaci_patch_transient_decision(celt_glog *newE, celt_glog *oldE, int n
     /* Compute mean increase */
     c = 0; do {
         for (i = IMAX(2, start); i < end - 1; i++) {
-            oac_val16 x1, x2;
+            celt_glog x1, x2;
             x1 = MAXG(0, newE[i + c*nbEBands]);
             x2 = MAXG(0, spread_old[i]);
-            mean_diff = ADD32(mean_diff, MAXG(0, SUB32(x1, x2)));
+            mean_diff += MAXG(0, x1 - x2);
         }
     } while (++c < C);
-    mean_diff = DIV32(mean_diff, C*(end - 1 - IMAX(2, start)));
+    mean_diff /= C*(end - 1 - IMAX(2, start));
     /*printf("%f %f %d\n", mean_diff, max_diff, count);*/
     return mean_diff > GCONST(1.f);
 }
@@ -844,7 +841,8 @@ static int oaci_alloc_trim_analysis(const CELTMode *m, const celt_norm *X,
                                AnalysisInfo *analysis, oac_val16 *stereo_saving, oac_val16 tf_estimate,
                                int intensity, celt_glog surround_trim, oac_int32 equiv_rate, int arch) {
     int i;
-    oac_val32 diff = 0;
+    oac_int64 diff = 0;
+    oac_int32 tilt;
     int c;
     int trim_index;
     oac_val16 trim = QCONST16(5.f, 8);
@@ -898,14 +896,19 @@ static int oaci_alloc_trim_analysis(const CELTMode *m, const celt_norm *X,
     /* Estimate spectral tilt */
     c = 0; do {
         for (i = 0; i < end - 1; i++) {
-            diff += SHR32(bandLogE[i + c*m->nbEBands], 5)*(oac_int32)(2 + 2*i - end);
+            diff += (oac_int64)(bandLogE[i + c*m->nbEBands]>>5)*(2 + 2*i - end);
         }
     } while (++c < C);
     diff /= C*(end - 1);
     /*printf("%f\n", diff);*/
-    trim -= MAX32(-QCONST16(2.f, 8),
-    MIN32(QCONST16(2.f, 8), SHR32(diff + QCONST32(1.f, DB_SHIFT - 5), DB_SHIFT - 13)/6 ));
-    trim -= SHR16(surround_trim, DB_SHIFT - 8);
+    tilt = IMAX(-512, IMIN(512, (oac_int32)((diff + GCONST2(1.f, DB_SHIFT - 5))>>(DB_SHIFT - 13))/6));
+#ifdef FIXED_POINT
+    trim -= tilt;
+    trim -= surround_trim>>(DB_SHIFT - 8);
+#else
+    trim -= (1.f/256.f)*tilt;
+    trim -= (1.f/((oac_int32)1<<DB_SHIFT))*surround_trim;
+#endif
     trim -= 2*SHR16(tf_estimate, 14 - 8);
 #ifndef DISABLE_FLOAT_API
     if (analysis->valid) {
@@ -1040,7 +1043,8 @@ static celt_glog oaci_dynalloc_analysis(const celt_glog *bandLogE, const celt_gl
         /* Noise floor must take into account oaci_eMeans, the depth, the width of the bands
            and the preemphasis filter (approx. square of bark band ID) */
         noise_floor[i] = GCONST(0.0625f)*logN[i]
-                         + GCONST(.5f) + SHL32(9 - lsb_depth, DB_SHIFT) - SHL32(oaci_eMeans[i], DB_SHIFT - 4)
+                         + GCONST(.5f) + ISHL32(9 - lsb_depth, DB_SHIFT)
+                         - ISHL32((celt_glog)oaci_eMeans[i], DB_SHIFT - 4)
                          + GCONST(.0062f)*(i + 5)*(i + 5);
     }
     c = 0; do {
@@ -1069,12 +1073,7 @@ static celt_glog oaci_dynalloc_analysis(const celt_glog *bandLogE, const celt_gl
             /* Compute SMR: Mask is never more than 72 dB below the peak and never below the noise floor.*/
             celt_glog smr = sig[i] - MAXG(MAXG(0, maxDepth - GCONST(12.f)), mask[i]);
             /* Clamp SMR to make sure we're not shifting by something negative or too large. */
-#ifdef FIXED_POINT
-            /* FIXME: Use PSHR16() instead */
-            int shift = -PSHR32(MAXG(-GCONST(5.f), MING(0, smr)), DB_SHIFT);
-#else
-            int shift = IMIN(5, IMAX(0, -(int)floor(.5f + smr)));
-#endif
+            int shift = -IPSHR32(MAXG(-GCONST(5.f), MING(0, smr)), DB_SHIFT);
             spread_weight[i] = 32>>shift;
         }
         /*for (i=0;i<end;i++)
@@ -1133,8 +1132,8 @@ static celt_glog oaci_dynalloc_analysis(const celt_glog *bandLogE, const celt_gl
                 /* Consider 24 dB "cross-talk" */
                 follower[nbEBands + i] = MAXG(follower[nbEBands + i], follower[         i] - GCONST(4.f));
                 follower[         i] = MAXG(follower[         i], follower[nbEBands + i] - GCONST(4.f));
-                follower[i] = HALF32(MAXG(0, bandLogE[i] - follower[i]) + MAXG(0,
-                bandLogE[nbEBands + i] - follower[nbEBands + i]));
+                follower[i] = (celt_glog)(((oac_int64)MAXG(0, bandLogE[i] - follower[i])
+                    + MAXG(0, bandLogE[nbEBands + i] - follower[nbEBands + i]))>>1);
             }
         } else {
             /* TODO: For ambisonics we fall through to using the omni channel which
@@ -1149,19 +1148,20 @@ static celt_glog oaci_dynalloc_analysis(const celt_glog *bandLogE, const celt_gl
 #ifdef FIXED_POINT
             importance[i] = PSHR32(13*celt_exp2_db(MING(follower[i], GCONST(4.f))), 16);
 #else
-            importance[i] = (int)floor(.5f + 13*celt_exp2_db(MING(follower[i], GCONST(4.f))));
+            importance[i] = (int)floor(.5f + 13*oaci_celt_exp2(MING(follower[i], GCONST(4.f))
+                *(1.f/((oac_int32)1<<DB_SHIFT))));
 #endif
         }
         /* For non-transient CBR/CVBR frames, halve the dynalloc contribution */
         if ((!vbr || constrained_vbr) && !isTransient) {
             for (i = start; i < end; i++)
-                follower[i] = HALF32(follower[i]);
+                follower[i] >>= 1;
         }
         for (i = start; i < end; i++) {
             if (i < 8)
-                follower[i] *= 2;
+                follower[i] = ISHL32(MING(follower[i], GCONST(8.f)), 1);
             if (i >= 12)
-                follower[i] = HALF32(follower[i]);
+                follower[i] >>= 1;
         }
         /* Compensate for Oac' under-allocation on tones. */
         if (toneishness > QCONST32(.98f, 29)) {
@@ -1196,16 +1196,16 @@ static celt_glog oaci_dynalloc_analysis(const celt_glog *bandLogE, const celt_gl
 
             follower[i] = MING(follower[i], GCONST(4));
 
-            follower[i] = SHR32(follower[i], 8);
+            follower[i] >>= 8;
             width = C*(eBands[i + 1] - eBands[i])<<LM;
             if (width < 6) {
-                boost = (int)SHR32(follower[i], DB_SHIFT - 8);
+                boost = (int)(follower[i]>>(DB_SHIFT - 8));
                 boost_bits = boost*width<<BITRES;
             } else if (width > 48) {
-                boost = (int)SHR32(follower[i]*8, DB_SHIFT - 8);
+                boost = (int)((follower[i]*8)>>(DB_SHIFT - 8));
                 boost_bits = (boost*width<<BITRES)/8;
             } else {
-                boost = (int)SHR32(follower[i]*width/6, DB_SHIFT - 8);
+                boost = (int)((follower[i]*width/6)>>(DB_SHIFT - 8));
                 boost_bits = boost*6<<BITRES;
             }
             /* For CBR and non-transient CVBR frames, limit dynalloc to 2/3 of the bits */
@@ -1651,8 +1651,7 @@ static int oaci_compute_vbr(const CELTMode *mode, AnalysisInfo *analysis, oac_in
 #endif
 
     if (has_surround_mask && !lfe) {
-        oac_int32 surround_target = target + (oac_int32)SHR32(MULT16_16(SHR32(surround_masking, DB_SHIFT - 10),
-        coded_bins<<BITRES), 10);
+        oac_int32 surround_target = target + (oac_int32)(((oac_int64)(surround_masking>>(DB_SHIFT - 10))*(coded_bins<<BITRES))>>10);
         /*printf("%f %d %d %d %d %d %d ", surround_masking, coded_bins, st->end, st->intensity, surround_target, target, st->bitrate);*/
         target = IMAX(target/4, surround_target);
     }
@@ -1662,7 +1661,7 @@ static int oaci_compute_vbr(const CELTMode *mode, AnalysisInfo *analysis, oac_in
         int bins;
         bins = eBands[nbEBands - 2]<<LM;
         /*floor_depth = SHR32(MULT16_16((C*bins<<BITRES),oaci_celt_log2(SHL32(MAX16(1,sample_max),13))), DB_SHIFT);*/
-        floor_depth = (oac_int32)SHR32(MULT16_32_Q15((C*bins<<BITRES), maxDepth), DB_SHIFT - 15);
+        floor_depth = (oac_int32)(((oac_int64)(C*bins<<BITRES)*maxDepth)>>DB_SHIFT);
         floor_depth = IMAX(floor_depth, target>>2);
         target = IMIN(target, floor_depth);
         /*printf("%f %d\n", maxDepth, floor_depth);*/
@@ -1675,11 +1674,11 @@ static int oaci_compute_vbr(const CELTMode *mode, AnalysisInfo *analysis, oac_in
     }
 
     if (!has_surround_mask && tf_estimate < QCONST16(.2f, 14)) {
-        oac_val16 amount;
-        oac_val16 tvbr_factor;
-        amount = MULT16_16_Q15(QCONST16(.0000031f, 30), IMAX(0, IMIN(32000, 96000 - bitrate)));
-        tvbr_factor = SHR32(MULT16_16(SHR32(temporal_vbr, DB_SHIFT - 10), amount), 10);
-        target += (oac_int32)MULT16_32_Q15(tvbr_factor, target);
+        oac_int32 amount;
+        oac_int32 tvbr_factor;
+        amount = (oac_int32)(((oac_int64)3329*IMAX(0, IMIN(32000, 96000 - bitrate)))>>15);
+        tvbr_factor = ((temporal_vbr>>(DB_SHIFT - 10))*amount)>>10;
+        target += (oac_int32)(((oac_int64)tvbr_factor*target)>>15);
     }
 
     /* Don't allow more than doubling the rate */
@@ -2016,7 +2015,7 @@ int oaci_celt_encode_with_ec(CELTEncoder * OAC_RESTRICT st, const oac_res * pcm,
         oaci_amp2Log2(mode, effEnd, end, bandE, bandLogE2, C);
         for (c = 0; c < C; c++) {
             for (i = 0; i < end; i++)
-                bandLogE2[nbEBands*c + i] += HALF32(SHL32(LM, DB_SHIFT));
+                bandLogE2[nbEBands*c + i] += ISHL32(LM, DB_SHIFT - 1);
         }
     }
 
@@ -2043,38 +2042,39 @@ int oaci_celt_encode_with_ec(CELTEncoder * OAC_RESTRICT st, const oac_res * pcm,
         int mask_end;
         int midband;
         int count_dynalloc;
-        oac_val32 mask_avg = 0;
-        oac_val32 diff = 0;
+        oac_int64 mask_avg = 0;
+        oac_int64 diff = 0;
+        celt_glog mask_avg_g, diff_g;
         int count = 0;
         mask_end = IMAX(2, st->lastCodedBands);
         for (c = 0; c < C; c++) {
             for (i = 0; i < mask_end; i++) {
                 celt_glog mask;
-                oac_val16 mask16;
+                oac_int32 mask16;
                 mask = MAXG(MING(st->energy_mask[nbEBands*c + i],
                    GCONST(.25f)), -GCONST(2.0f));
                 if (mask > 0)
-                    mask = HALF32(mask);
-                mask16 = SHR32(mask, DB_SHIFT - 10);
-                mask_avg += MULT16_16(mask16, eBands[i + 1] - eBands[i]);
+                    mask >>= 1;
+                mask16 = mask>>(DB_SHIFT - 10);
+                mask_avg += (oac_int64)mask16*(eBands[i + 1] - eBands[i]);
                 count += eBands[i + 1] - eBands[i];
-                diff += MULT16_16(mask16, 1 + 2*i - mask_end);
+                diff += (oac_int64)mask16*(1 + 2*i - mask_end);
             }
         }
         celt_assert(count > 0);
-        mask_avg = SHL32(DIV32_16(mask_avg, count), DB_SHIFT - 10);
-        mask_avg += GCONST(.2f);
-        diff = SHL32(diff*6/(C*(mask_end - 1)*(mask_end + 1)*mask_end), DB_SHIFT - 10);
+        mask_avg_g = ISHL32((oac_int32)(mask_avg/count), DB_SHIFT - 10);
+        mask_avg_g += GCONST(.2f);
+        diff_g = ISHL32((oac_int32)(diff*6/(C*(mask_end - 1)*(mask_end + 1)*mask_end)), DB_SHIFT - 10);
         /* Again, being conservative */
-        diff = HALF32(diff);
-        diff = MAX32(MIN32(diff, GCONST(.031f)), -GCONST(.031f));
+        diff_g >>= 1;
+        diff_g = MAXG(MING(diff_g, GCONST(.031f)), -GCONST(.031f));
         /* Find the band that's in the middle of the coded spectrum */
         for (midband = 0; eBands[midband + 1] < eBands[mask_end]/2; midband++) ;
         count_dynalloc = 0;
         for (i = 0; i < mask_end; i++) {
-            oac_val32 lin;
+            celt_glog lin;
             celt_glog unmask;
-            lin = mask_avg + diff*(i - midband);
+            lin = mask_avg_g + diff_g*(i - midband);
             if (C == 2)
                 unmask = MAXG(st->energy_mask[i], st->energy_mask[nbEBands + i]);
             else
@@ -2089,39 +2089,39 @@ int oaci_celt_encode_with_ec(CELTEncoder * OAC_RESTRICT st, const oac_res * pcm,
         if (count_dynalloc >= 3) {
             /* If we need dynalloc in many bands, it's probably because our
                initial masking rate was too low. */
-            mask_avg += GCONST(.25f);
-            if (mask_avg > 0) {
+            mask_avg_g += GCONST(.25f);
+            if (mask_avg_g > 0) {
                 /* Something went really wrong in the original calculations,
                    disabling masking. */
-                mask_avg = 0;
-                diff = 0;
+                mask_avg_g = 0;
+                diff_g = 0;
                 OAC_CLEAR(surround_dynalloc, mask_end);
             } else {
                 for (i = 0; i < mask_end; i++)
                     surround_dynalloc[i] = MAXG(0, surround_dynalloc[i] - GCONST(.25f));
             }
         }
-        mask_avg += GCONST(.2f);
+        mask_avg_g += GCONST(.2f);
         /* Convert to 1/64th units used for the trim */
-        surround_trim = 64*diff;
-        /*printf("%d %d ", mask_avg, surround_trim);*/
-        surround_masking = mask_avg;
+        surround_trim = 64*diff_g;
+        /*printf("%d %d ", mask_avg_g, surround_trim);*/
+        surround_masking = mask_avg_g;
     }
     /* Temporal VBR (but not for LFE) */
     if (!st->lfe) {
-        celt_glog follow = -QCONST32(10.0f, DB_SHIFT - 5);
-        oac_val32 frame_avg = 0;
-        celt_glog offset = shortBlocks?HALF32(SHL32(LM, DB_SHIFT - 5)):0;
+        celt_glog follow = -GCONST2(10.0f, DB_SHIFT - 5);
+        oac_int64 frame_avg = 0;
+        celt_glog offset = shortBlocks ? ISHL32(LM, DB_SHIFT - 6) : 0;
         for (i = start; i < end; i++) {
-            follow = MAXG(follow - QCONST32(1.0f, DB_SHIFT - 5), SHR32(bandLogE[i], 5) - offset);
+            follow = MAXG(follow - GCONST2(1.0f, DB_SHIFT - 5), (bandLogE[i]>>5) - offset);
             for (c = 1; c < C; c++)
-                follow = MAXG(follow, SHR32(bandLogE[i + c*nbEBands], 5) - offset);
+                follow = MAXG(follow, (bandLogE[i + c*nbEBands]>>5) - offset);
             frame_avg += follow;
         }
         frame_avg /= (end - start);
-        temporal_vbr = SUB32(SHL32(frame_avg, 5), st->spec_avg);
+        temporal_vbr = ISHL32((oac_int32)frame_avg, 5) - st->spec_avg;
         temporal_vbr = MING(GCONST(3.f), MAXG(-GCONST(1.5f), temporal_vbr));
-        st->spec_avg += MULT16_32_Q15(QCONST16(.02f, 15), temporal_vbr);
+        st->spec_avg += (celt_glog)(((oac_int64)655*temporal_vbr)>>15);
     }
     /*for (i=0;i<21;i++)
        printf("%f ", bandLogE[i]);
@@ -2143,7 +2143,7 @@ int oaci_celt_encode_with_ec(CELTEncoder * OAC_RESTRICT st, const oac_res * pcm,
             /* Compensate for the scaling of short vs long mdcts */
             for (c = 0; c < C; c++) {
                 for (i = 0; i < end; i++)
-                    bandLogE2[nbEBands*c + i] += HALF32(SHL32(LM, DB_SHIFT));
+                    bandLogE2[nbEBands*c + i] += ISHL32(LM, DB_SHIFT - 1);
             }
             tf_estimate = QCONST16(.2f, 14);
         }
@@ -2202,15 +2202,14 @@ int oaci_celt_encode_with_ec(CELTEncoder * OAC_RESTRICT st, const oac_res * pcm,
             /* When the energy is stable, slightly bias energy quantization towards
                the previous error to make the gain more stable (a constant offset is
                better than fluctuations). */
-            if (ABS32(SUB32(bandLogE[i + c*nbEBands], oldBandE[i + c*nbEBands])) < GCONST(2.f)) {
-                bandLogE[i + c*nbEBands] -= MULT16_32_Q15(QCONST16(0.25f, 15), energyError[i + c*nbEBands]);
+            if (IABS32(bandLogE[i + c*nbEBands] - oldBandE[i + c*nbEBands]) < GCONST(2.f)) {
+                bandLogE[i + c*nbEBands] -= energyError[i + c*nbEBands]>>2;
             }
         }
     } while (++c < C);
-    oaci_quant_coarse_energy(mode, start, end, effEnd, bandLogE,
+    oaci_quant_coarse_energy(mode, start, end, bandLogE,
          oldBandE, total_bits, error, enc,
-         C, LM, nbAvailableBytes, st->force_intra,
-         &st->delayedIntra, st->complexity >= 4, st->loss_rate, st->lfe);
+         C, LM, nbAvailableBytes, st->lfe);
 
     oaci_tf_encode(start, end, isTransient, tf_res, LM, tf_select, enc);
 
@@ -2757,10 +2756,9 @@ int oac_custom_encoder_ctl(CELTEncoder * OAC_RESTRICT st, int request, ...) {
         case CELT_SET_PREDICTION_REQUEST:
         {
             int value = va_arg(ap, oac_int32);
-            if (value < 0 || value > 2)
+            if (value < 0 || value > 1)
                 goto bad_arg;
-            st->disable_pf = value <= 1;
-            st->force_intra = value == 0;
+            st->disable_pf = !value;
         }
         break;
         case OAC_SET_PACKET_LOSS_PERC_REQUEST:
@@ -2846,7 +2844,6 @@ int oac_custom_encoder_ctl(CELTEncoder * OAC_RESTRICT st, int request, ...) {
             for (i = 0; i < st->channels*st->mode->nbEBands; i++)
                 oldLogE[i] = oldLogE2[i] = -GCONST(28.f);
             st->vbr_offset = 0;
-            st->delayedIntra = 1;
             st->spread_decision = SPREAD_NORMAL;
             st->tonal_average = 256;
             st->hf_average = 0;

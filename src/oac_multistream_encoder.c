@@ -210,10 +210,10 @@ static void oaci_channel_pos(int channels, int pos[8]) {
 
 #if 1
 /* Computes a rough approximation of log2(2^a + 2^b) */
-static oac_val16 oaci_logSum(celt_glog a, celt_glog b) {
+static celt_glog oaci_logSum(celt_glog a, celt_glog b) {
     celt_glog max;
     celt_glog diff;
-    celt_glog frac;
+    oac_int32 frac;
     static const celt_glog diff_table[17] = {
         GCONST(0.5000000f), GCONST(0.2924813f), GCONST(0.1609640f), GCONST(0.0849625f),
         GCONST(0.0437314f), GCONST(0.0221971f), GCONST(0.0111839f), GCONST(0.0056136f),
@@ -222,21 +222,16 @@ static oac_val16 oaci_logSum(celt_glog a, celt_glog b) {
     int low;
     if (a > b) {
         max = a;
-        diff = SUB32(a, b);
+        diff = a - b;
     } else {
         max = b;
-        diff = SUB32(b, a);
+        diff = b - a;
     }
-    if (!(diff < GCONST(8.f))) /* inverted to catch NaNs */
+    if (diff >= GCONST(8.f))
         return max;
-# ifdef FIXED_POINT
-    low = SHR32(diff, DB_SHIFT - 1);
-    frac = VSHR32(diff - SHL32(low, DB_SHIFT - 1), DB_SHIFT - 16);
-# else
-    low = (int)floor(2*diff);
-    frac = 2*diff - low;
-# endif
-    return max + diff_table[low] + MULT16_32_Q15(frac, SUB32(diff_table[low + 1], diff_table[low]));
+    low = diff>>(DB_SHIFT - 1);
+    frac = (diff - ISHL32(low, DB_SHIFT - 1))>>(DB_SHIFT - 16);
+    return max + diff_table[low] + (celt_glog)(((oac_int64)frac*(diff_table[low + 1] - diff_table[low]))>>15);
 }
 #else
 oac_val16 oaci_logSum(oac_val16 a, oac_val16 b) {
@@ -255,7 +250,7 @@ void oaci_surround_analysis(const CELTMode *celt_mode, const void *pcm, celt_glo
     int upsample;
     int frame_size;
     int freq_size;
-    oac_val16 channel_offset;
+    celt_glog channel_offset;
     oac_val32 bandE[21];
     celt_glog maskLogE[3][21];
     VARDECL(oac_val32, in);
@@ -349,8 +344,12 @@ void oaci_surround_analysis(const CELTMode *celt_mode, const void *pcm, celt_glo
         OAC_COPY(mem + c*overlap, in + frame_size, overlap);
     }
     for (i = 0; i < 21; i++)
-        maskLogE[1][i] = MIN32(maskLogE[0][i], maskLogE[2][i]);
-    channel_offset = HALF16(oaci_celt_log2(QCONST32(2.f, 14)/(channels - 1)));
+        maskLogE[1][i] = MING(maskLogE[0][i], maskLogE[2][i]);
+#ifdef FIXED_POINT
+    channel_offset = oaci_celt_log2_db(QCONST32(2.f, 14)/(channels - 1))>>1;
+#else
+    channel_offset = oaci_float2int((0.5f*(float)((oac_int32)1<<DB_SHIFT))*oaci_celt_log2(2.f/(channels - 1)));
+#endif
     for (c = 0; c < 3; c++)
         for (i = 0; i < 21; i++)
             maskLogE[c][i] += channel_offset;
